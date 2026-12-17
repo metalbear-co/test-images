@@ -24,3 +24,5 @@ being forwarded without consuming them, which would otherwise shrink the very ba
 
 Configured by `--address`/`--group`/`--topic`/`--port`, or the `ADDRESS`, `GROUP`, `TOPIC` and
 `PORT` environment variables. The port defaults to 8080.
+A topic that starts with `^` is a regex subscription, as in librdkafka, and `/consume` commits
+each message's offset on the topic it came from.

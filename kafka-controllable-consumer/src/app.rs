@@ -48,7 +48,6 @@ enum Command {
 pub struct App {
     consumer: StreamConsumer,
     address: Arc<str>,
-    topic: Arc<str>,
     /// Background-polled messages that `/consume` has not committed yet.
     buffer: VecDeque<OwnedMessage>,
 }
@@ -85,7 +84,6 @@ impl App {
         Ok(Self {
             consumer,
             address: Arc::from(address),
-            topic: Arc::from(topic),
             buffer: VecDeque::new(),
         })
     }
@@ -233,7 +231,10 @@ impl App {
         Ok(messages.iter().map(Self::to_consumed).collect())
     }
 
-    /// Commits the highest consumed offset per partition.
+    /// Commits the highest consumed offset per partition of each topic the messages came from.
+    ///
+    /// The subscription may be a regex (`^...`) that matches several topics, so the offsets are
+    /// keyed by each message's own topic, never by the subscribed name.
     fn commit(&self, messages: &[OwnedMessage]) -> Result<(), rdkafka::error::KafkaError> {
         if messages.is_empty() {
             return Ok(());
@@ -244,8 +245,8 @@ impl App {
         };
 
         let mut tpl = TopicPartitionList::new();
-        for (partition, offset) in offsets {
-            tpl.add_partition_offset(&self.topic, partition, Offset::Offset(offset))?;
+        for ((topic, partition), offset) in offsets {
+            tpl.add_partition_offset(&topic, partition, Offset::Offset(offset))?;
         }
 
         self.consumer.commit(&tpl, CommitMode::Sync)
@@ -272,11 +273,11 @@ impl App {
         }
     }
 
-    fn commit_offsets(messages: &[OwnedMessage]) -> Option<BTreeMap<i32, i64>> {
-        let mut offsets: BTreeMap<i32, i64> = BTreeMap::new();
+    fn commit_offsets(messages: &[OwnedMessage]) -> Option<BTreeMap<(String, i32), i64>> {
+        let mut offsets: BTreeMap<(String, i32), i64> = BTreeMap::new();
         for message in messages {
             offsets
-                .entry(message.partition())
+                .entry((message.topic().to_owned(), message.partition()))
                 .and_modify(|offset| *offset = (*offset).max(message.offset() + 1))
                 .or_insert(message.offset() + 1);
         }
