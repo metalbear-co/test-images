@@ -359,3 +359,48 @@ impl AppHandle {
         self.call(|reply_to| Command::Shutdown { reply_to }).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rdkafka::Timestamp;
+
+    use super::*;
+
+    fn message(topic: &str, partition: i32, offset: i64) -> OwnedMessage {
+        OwnedMessage::new(
+            None,
+            None,
+            topic.to_owned(),
+            Timestamp::NotAvailable,
+            partition,
+            offset,
+            None,
+        )
+    }
+
+    /// A regex subscription reads several topics with the same partition numbers, and each one
+    /// has its own offsets to commit.
+    #[test]
+    fn keeps_the_offsets_of_each_topic_apart() {
+        let offsets = App::commit_offsets(&[
+            message("fallback-a", 0, 3),
+            message("fallback-b", 0, 7),
+            message("fallback-a", 0, 5),
+            message("fallback-a", 1, 2),
+        ]);
+
+        assert_eq!(
+            offsets,
+            Some(BTreeMap::from([
+                (("fallback-a".to_owned(), 0), 6),
+                (("fallback-a".to_owned(), 1), 3),
+                (("fallback-b".to_owned(), 0), 8),
+            ]))
+        );
+    }
+
+    #[test]
+    fn commits_nothing_without_messages() {
+        assert_eq!(App::commit_offsets(&[]), None);
+    }
+}
