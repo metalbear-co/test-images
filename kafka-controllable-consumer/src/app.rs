@@ -48,7 +48,6 @@ enum Command {
 pub struct App {
     consumer: StreamConsumer,
     address: Arc<str>,
-    topic: Arc<str>,
     /// Background-polled messages that `/consume` has not committed yet.
     buffer: VecDeque<OwnedMessage>,
 }
@@ -85,7 +84,6 @@ impl App {
         Ok(Self {
             consumer,
             address: Arc::from(address),
-            topic: Arc::from(topic),
             buffer: VecDeque::new(),
         })
     }
@@ -233,7 +231,10 @@ impl App {
         Ok(messages.iter().map(Self::to_consumed).collect())
     }
 
-    /// Commits the highest consumed offset per partition.
+    /// Commits the highest consumed offset per partition of each topic the messages came from.
+    ///
+    /// The subscription may be a regex (`^...`) that matches several topics, so the offsets are
+    /// keyed by each message's own topic, never by the subscribed name.
     fn commit(&self, messages: &[OwnedMessage]) -> Result<(), rdkafka::error::KafkaError> {
         if messages.is_empty() {
             return Ok(());
@@ -244,8 +245,8 @@ impl App {
         };
 
         let mut tpl = TopicPartitionList::new();
-        for (partition, offset) in offsets {
-            tpl.add_partition_offset(&self.topic, partition, Offset::Offset(offset))?;
+        for ((topic, partition), offset) in offsets {
+            tpl.add_partition_offset(&topic, partition, Offset::Offset(offset))?;
         }
 
         self.consumer.commit(&tpl, CommitMode::Sync)
@@ -272,11 +273,11 @@ impl App {
         }
     }
 
-    fn commit_offsets(messages: &[OwnedMessage]) -> Option<BTreeMap<i32, i64>> {
-        let mut offsets: BTreeMap<i32, i64> = BTreeMap::new();
+    fn commit_offsets(messages: &[OwnedMessage]) -> Option<BTreeMap<(String, i32), i64>> {
+        let mut offsets: BTreeMap<(String, i32), i64> = BTreeMap::new();
         for message in messages {
             offsets
-                .entry(message.partition())
+                .entry((message.topic().to_owned(), message.partition()))
                 .and_modify(|offset| *offset = (*offset).max(message.offset() + 1))
                 .or_insert(message.offset() + 1);
         }
@@ -356,5 +357,50 @@ impl AppHandle {
 
     pub async fn shutdown(&self) -> Result<()> {
         self.call(|reply_to| Command::Shutdown { reply_to }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rdkafka::Timestamp;
+
+    use super::*;
+
+    fn message(topic: &str, partition: i32, offset: i64) -> OwnedMessage {
+        OwnedMessage::new(
+            None,
+            None,
+            topic.to_owned(),
+            Timestamp::NotAvailable,
+            partition,
+            offset,
+            None,
+        )
+    }
+
+    /// A regex subscription reads several topics with the same partition numbers, and each one
+    /// has its own offsets to commit.
+    #[test]
+    fn keeps_the_offsets_of_each_topic_apart() {
+        let offsets = App::commit_offsets(&[
+            message("fallback-a", 0, 3),
+            message("fallback-b", 0, 7),
+            message("fallback-a", 0, 5),
+            message("fallback-a", 1, 2),
+        ]);
+
+        assert_eq!(
+            offsets,
+            Some(BTreeMap::from([
+                (("fallback-a".to_owned(), 0), 6),
+                (("fallback-a".to_owned(), 1), 3),
+                (("fallback-b".to_owned(), 0), 8),
+            ]))
+        );
+    }
+
+    #[test]
+    fn commits_nothing_without_messages() {
+        assert_eq!(App::commit_offsets(&[]), None);
     }
 }
