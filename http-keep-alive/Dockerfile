@@ -10,7 +10,7 @@ RUN /build/platform.sh
 
 # Build binary.
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
-RUN cargo zigbuild -Z bindeps --target $(cat /.platform) --release
+RUN cargo zigbuild --target $(cat /.platform) --release
 RUN cp /build/target/$(cat /.platform)/release/http-keep-alive /http-keep-alive
 
 # Slim final layer with only the binary.
